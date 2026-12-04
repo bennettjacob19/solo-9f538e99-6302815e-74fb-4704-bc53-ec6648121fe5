@@ -1,0 +1,22 @@
+HTTP 冒烟目标: http://127.0.0.1:8000
+  ✅ PASS  GET /api/health 200 — {'ok': True, 'service': 'k8s-sidecar-timing-drill'}
+  ✅ PASS  GET / 返回演练页面 — 5324 bytes
+  ✅ PASS  POST /api/config 生效且池上限=1 — {'active': 0, 'free': 1, 'limit': 1, 'waiting': 0}
+  ✅ PASS  POST /api/scenario/late-probe 启动编排 — {'ok': True, 'scenario': {'config': {'init_duration': 0.6, 'probe_concurrency': 1, 'probe_interval': 0.5, 'probe_latency': 3.2, 'sidecar_ready_delay': 0.6}, 'restart_delay': 1.4, 'started': ['A', 'B']
+  ✅ PASS  A 存在迟到丢弃探针 — {'completed': 2, 'dispatched': 2, 'failed': 0, 'in_flight': 0, 'stale': 1, 'success': 1}
+  ✅ PASS  HTTP 层确认：迟到的旧代次探针为成功响应仍被栅栏丢弃 — seq=1 status=200 run=3202.3ms
+  ✅ PASS  A 最终由 gen2 闸门放行 — {'epoch': 2, 'open': True, 'opened_at_rel': 9.712, 'probe_seq': 2}
+  ✅ PASS  A 普通 init 仅 1 次 — {'duration_actual': 0.637, 'finished_at_rel': 10.348, 'logs': ['[init A#run1] regular init container started pid=433 duration=0.60s', '[init A#run1] step 1/3 加载配置与密钥 done (+0.15s)', '[init A#run1] step 2/3 初始化本地数据目录 done (+0.36s)', '[init A#run1] step 3/3 等待依赖就绪并执行迁移检查 done (+0.60s)', '[init A#run1] init completed successfully in 0.60s, exit 0'], 'pid': 433, 'pid_history': [433], 'run_count': 1, 'started_at_rel': 9.712, 'status': 'succeeded', 'wait_to_start_seconds': 9.712}
+  ✅ PASS  B 由 gen1 正常放行且无 stale — {'epoch': 1, 'open': True, 'opened_at_rel': 6.404, 'probe_seq': 1}
+  ✅ PASS  B 的 init 早于 A 启动（空位释放后正常组先行） — B=6.404s A=9.712s
+  ✅ PASS  两组都上报了等到 init 启动的时间 — A=9.712 B=6.404
+  ✅ PASS  共享池快照字段完整 — {'active': 0, 'free': 1, 'limit': 1, 'waiting': 0}
+  ✅ PASS  事件流包含关键事件类型 — events=34
+  ✅ PASS  手动重启 A 边车返回 ok — {'ok': True, 'restart': {'group': 'A', 'new_generation': 3, 'new_instance_id': 'aabee46a', 'old_generation': 2}}
+  ✅ PASS  二次重启后 A 到 gen3 且闸门重新打开 — gen=3
+  ✅ PASS  init 仍只运行 1 次、主进程 PID 不变 — init_runs=1 main_pid=436 (was 436)
+  ✅ PASS  POST /api/reset 200 且组回到空闲 — ['idle', 'idle']
+
+======================================================================
+HTTP 冒烟结果：PASS=17  FAIL=0
+======================================================================

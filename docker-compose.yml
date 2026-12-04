@@ -1,0 +1,28 @@
+# Kubernetes 原生边车放行时序演练台
+# 启动：docker compose up --build
+# 访问：http://localhost:8000
+services:
+  sidecar-timing-drill:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: sidecar-timing-drill:latest
+    container_name: k8s-sidecar-timing-drill
+    ports:
+      - "8000:8000"
+    environment:
+      - PORT=8000
+      - HOST=0.0.0.0
+    init: true
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import urllib.request,sys; r=urllib.request.urlopen('http://127.0.0.1:8000/api/health',timeout=3); sys.exit(0 if r.status==200 else 1)"
+      interval: 5s
+      timeout: 4s
+      start_period: 4s
+      retries: 6
+    # 演练会在容器内拉起/回收本地子进程；无需挂载 docker socket 或特权。
+    restart: "no"

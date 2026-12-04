@@ -1,0 +1,63 @@
+==============================================================================
+K8s 原生边车放行时序演练 —— 引擎自测（真实子进程 + 真实 HTTP 探针）
+Python 3.11.2 · ROOT=/workspace
+==============================================================================
+
+[场景 1] 共享探针池：上限、占位、排队、动态扩容
+  ✅ PASS  cap=1 时首个探针占槽 active=1 — {'limit': 1, 'active': 1, 'waiting': 0, 'free': 0}
+  ✅ PASS  槽位占满时第二个探针排队且不占位 — {'limit': 1, 'active': 1, 'waiting': 1, 'free': 0}
+  ✅ PASS  上限动态调到 2 后排队探针立即获得空位
+  ✅ PASS  释放后池归零
+  ✅ PASS  配置上限超界被夹紧到 8 — {'probe_concurrency': 8, 'probe_interval': 0.6, 'probe_latency': 0.6, 'sidecar_ready_delay': 0.8, 'init_duration': 0.8}
+  ✅ PASS  配置下限被夹紧到 1 且池同步
+
+[场景 2] 迟到探针 + 边车重启（cap=1，探针慢响应 3.0s）
+  ✅ PASS  两组均启动 — ['A', 'B']
+  ✅ PASS  A 首探针属于 gen1 — {'seq': 1, 'epoch': 1, 'instance_id': 'd26aba49', 'dispatched_mono': 2668.674061497, 'queued_at': 2668.674061868, 'slot_at': 2668.67411625, 'finished_at': None, 'queue_ms': 0.1, 'run_ms': None, 'http_status': None, 'http_ok': False, 'observed_instance': None, 'observed_ready': None, 'error': None, 'verdict': None}
+  ✅ PASS  B 首探针已派发但尚未拿到槽位（继续等待） — pool={'limit': 1, 'active': 1, 'waiting': 1, 'free': 0}
+  ✅ PASS  网页式重启 A 边车被接受 — {'group': 'A', 'old_generation': 1, 'new_generation': 2, 'new_instance_id': 'cee2075d'}
+  ✅ PASS  重启后代次立即切换为 gen2 — gen=2 gate=False
+  ✅ PASS  至少 1 条旧代次探针被判定 stale — stale=1
+  ✅ PASS  关键：迟到的旧探针是【成功响应】(HTTP200+ready) 仍被丢弃 — probe={'epoch': 1, 'http_status': 200, 'http_ok': True, 'observed_ready': True, 'observed_instance': 'd26aba49', 'verdict': 'stale', 'run_ms': 3001.9}
+  ✅ PASS  迟到结果返回时重启已发生（耗时 > 2s，跨越重启点） — run_ms=3001.9
+  ✅ PASS  A 闸门由当前 gen2 探针打开（gate_epoch=2） — gate_epoch=2 stats={'dispatched': 2, 'completed': 2, 'success': 1, 'failed': 0, 'stale': 1, 'in_flight': 0}
+  ✅ PASS  B 当前代次(gen1)探针放行 — gate_epoch=1
+  ✅ PASS  B 没有任何 stale 探针（未被 A 重启波及） — {'dispatched': 1, 'completed': 1, 'success': 1, 'failed': 0, 'stale': 0, 'in_flight': 0}
+  ✅ PASS  B 普通 init 只运行 1 次 — run=1
+  ✅ PASS  B 主进程真实运行（pid 存活） — pid=499
+  ✅ PASS  A 普通 init 只运行 1 次（迟到探针/重启未导致重跑或提前启动） — run=1
+  ✅ PASS  A init 启动发生在 gen2 放行之后
+  ✅ PASS  时序竞争结果：B 的普通 init 早于 A 启动（空位释放后正常组先行） — B wait=6.004s / A wait=9.114s
+  ✅ PASS  A 等到普通 init 的时间被实测记录且明显被慢探针/重启推迟（>=5.5s） — A wait_to_init=9.114s
+  ✅ PASS  B 等到普通 init 的时间被实测记录（>=4s，体现 cap=1 排队） — B wait_to_init=6.004s
+  ✅ PASS  采样期间池在途数从未超过 cap=1 — max_active=1
+  ✅ PASS  所有已完成探针的槽位区间互不重叠（cap 严格串行） — overlap=[]
+  ✅ PASS  事件流包含 probe.stale
+  ✅ PASS  事件流包含 gate.open
+  ✅ PASS  事件流包含 init.start
+  ✅ PASS  事件流包含 init.succeeded
+  ✅ PASS  事件流包含 main.start
+  ✅ PASS  事件流包含 sidecar.restart.requested
+  ✅ PASS  事件流包含 sidecar.old-exited
+  ✅ PASS  事件流包含 sidecar.restarted
+  ✅ PASS  A/B 边车新实例进程存活
+  ✅ PASS  重置后 A/B 边车端口均已关闭（子进程已回收）
+
+[场景 3] init 完成后边车重启：init 不重跑、主进程不受影响
+  ✅ PASS  单组 A 启动 — 组 A 已启动
+  ✅ PASS  A 全链路在快速参数下完成 — init=succeeded gate=1
+  ✅ PASS  init 完成后重启 A 边车被接受 — {'group': 'A', 'old_generation': 1, 'new_generation': 2, 'new_instance_id': 'af839cce'}
+  ✅ PASS  边车确实换了新进程（gen2 / 新 pid） — old gen1 pid 507 -> gen2 pid 521
+  ✅ PASS  普通 init 运行次数仍为 1（未因边车重启重跑） — run_count=1
+  ✅ PASS  普通 init 的 PID 历史只有最初一个 — [515]
+  ✅ PASS  init 状态保持 succeeded
+  ✅ PASS  主进程 PID 不变（边车重启不波及主进程） — main_pid=517
+  ✅ PASS  主进程仍存活
+  ✅ PASS  主进程心跳日志在重启期间持续增长 — 2 -> 4 行
+  ✅ PASS  新代次探针真实执行并通过（有 gen2 accepted 记录） — stats={'dispatched': 4, 'completed': 4, 'success': 2, 'failed': 2, 'stale': 0, 'in_flight': 0}
+  ✅ PASS  快速场景下重启时无在途旧探针 → stale=0（栅栏逻辑在场景2专门验证） — stale=0
+  ✅ PASS  重置后 A 端口关闭
+
+==============================================================================
+自测结果：PASS=49  FAIL=0
+==============================================================================

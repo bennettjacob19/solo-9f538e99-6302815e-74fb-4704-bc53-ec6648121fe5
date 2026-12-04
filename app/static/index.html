@@ -1,0 +1,137 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>K8s 原生边车放行时序演练台</title>
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="title-block">
+      <h1>🧭 Kubernetes 原生边车放行时序演练台</h1>
+      <p class="subtitle">
+        本地真实子进程演练两组 Pod：常驻 init 边车（native sidecar）→ 普通 init → 主进程；
+        验证「当前边车实例启动探针通过才放行、旧代次迟到结果被栅栏丢弃、init 成功不重跑、共享探针并发上限」。
+      </p>
+    </div>
+    <div class="status-stack">
+      <span id="globalBadge" class="badge badge-idle">引擎就绪</span>
+      <span id="clockLine" class="clock-line">--:--:--</span>
+    </div>
+  </header>
+
+  <main class="layout">
+    <!-- 参数与控制 -->
+    <section class="panel control-panel">
+      <div class="panel-head">
+        <h2>① 演练参数与控制</h2>
+        <span class="panel-tag">Flask + 本地 subprocess</span>
+      </div>
+      <div class="config-grid">
+        <label class="field">
+          <span>两组共享并发探针上限</span>
+          <input id="cfgCap" type="number" min="1" max="8" step="1" value="2" />
+          <small>即时生效；槽位在探针在途（含等待慢响应）期间占用</small>
+        </label>
+        <label class="field">
+          <span>探针慢响应耗时（秒）</span>
+          <input id="cfgLatency" type="number" min="0" max="15" step="0.1" value="0.4" />
+          <small>边车 /healthz 真实延迟，即单次探针在途时长</small>
+        </label>
+        <label class="field">
+          <span>探针派发间隔（秒）</span>
+          <input id="cfgInterval" type="number" min="0.05" max="10" step="0.1" value="0.5" />
+          <small>同一代次相邻探针的间隔</small>
+        </label>
+        <label class="field">
+          <span>边车就绪耗时（秒）</span>
+          <input id="cfgReady" type="number" min="0" max="10" step="0.1" value="0.6" />
+          <small>新边车实例启动后到 ready 的时间</small>
+        </label>
+        <label class="field">
+          <span>普通 init 工作耗时（秒）</span>
+          <input id="cfgInit" type="number" min="0.05" max="20" step="0.1" value="0.7" />
+          <small>普通 init 子进程的模拟工作量</small>
+        </label>
+      </div>
+      <div class="button-row">
+        <button id="btnApplyConfig" class="btn btn-secondary">应用参数</button>
+        <button id="btnPresetNormal" class="btn btn-ghost">标准参数</button>
+        <button id="btnPresetLate" class="btn btn-ghost">迟到探针参数（cap=1 / 3.2s）</button>
+        <span class="button-spacer"></span>
+        <button id="btnStart" class="btn btn-primary">▶ 开始演练（两组）</button>
+        <button id="btnScenario" class="btn btn-accent">🎬 一键编排：迟到探针 + 重启 A</button>
+        <button id="btnReset" class="btn btn-danger">↺ 重置</button>
+      </div>
+      <p class="hint">
+        推荐演练路径：点「迟到探针参数」→「开始演练」→ 约 1 秒后点 A 组卡片上的
+        <b>「重启 A 边车」</b>（或直接点「一键编排」自动完成）。观察 A 旧探针在重启后返回成功却被丢弃、
+        唯一槽位被旧探针继续占用、B 组排队等空位后正常放行。
+      </p>
+      <div id="toast" class="toast" hidden></div>
+    </section>
+
+    <!-- 共享探针池 -->
+    <section class="panel pool-panel">
+      <div class="panel-head">
+        <h2>② 两组共享探针并发池</h2>
+        <span id="poolSummary" class="pool-summary">上限 2 · 在途 0 · 排队 0 · 空位 2</span>
+      </div>
+      <div id="poolSlots" class="slots"></div>
+      <div class="pool-legend">
+        <span><i class="dot dot-active"></i>探针在途占槽（含等待慢响应/迟到返回）</span>
+        <span><i class="dot dot-queued"></i>排队等待槽位（不占位）</span>
+        <span><i class="dot dot-free"></i>空位</span>
+      </div>
+    </section>
+
+    <!-- 两组 Pod 卡片 -->
+    <section id="groups" class="groups-grid" aria-live="polite"></section>
+
+    <!-- 时序事件流 -->
+    <section class="panel timeline-panel">
+      <div class="panel-head">
+        <h2>③ 实际启动顺序与探针事件流</h2>
+        <div class="timeline-tools">
+          <label class="autoscroll"><input type="checkbox" id="chkAutoscroll" checked /> 自动滚动</label>
+          <button id="btnClearView" class="btn btn-mini">清屏（仅页面）</button>
+        </div>
+      </div>
+      <div id="timeline" class="timeline"></div>
+    </section>
+
+    <!-- 规则说明 -->
+    <section class="panel rules-panel">
+      <div class="panel-head"><h2>④ 判定口径与实现边界</h2></div>
+      <div class="rules-grid">
+        <div>
+          <h3>闸门规则（引擎强制执行）</h3>
+          <ul>
+            <li>边车以 <code>generation + instance_id</code> 标识当前实例；只有<b>当前代次</b>探针返回 200 且 ready 才打开该组启动闸门。</li>
+            <li>重启立即切换代次指针；旧实例在途/迟到探针结果（即使是成功响应）一律标记 <code>stale</code> 并丢弃，绝不能放行。</li>
+            <li>普通 init 成功退出（rc=0）后才启动主进程；<code>init 成功</code>是锁存状态，边车任意次重启都不会重跑 init（run_count 恒为 1），主进程 PID 不变。</li>
+            <li>探针池两组共享、上限可运行时调整；槽位覆盖探针全程，池满时探针排队，释放后排队组立即获得槽位。</li>
+          </ul>
+        </div>
+        <div>
+          <h3>哪些是真实的，哪些是演练模型</h3>
+          <ul>
+            <li>✅ 真实：三个角色均为独立 Python 子进程（独立进程组），有真实 PID、启动/终止/重启、stdout 日志与真实耗时；探针是对边车真实 HTTP 端点的并发调用。</li>
+            <li>✅ 真实竞态：慢探针由边车端真实延迟产生；重启发 SIGTERM 后边车优雅排空在途请求，旧探针确实在重启动作之后才收到成功响应。</li>
+            <li>🧪 建模：编排器（本 Flask 进程）充当 kubelet/发布闸门；K8s 中 startup probe 与 init 容器顺序的具体语义以本演练页约定为准（原生边车本身是 <code>restartPolicy: Always</code> 的 init 容器）。</li>
+            <li>📊 所有时间均为 <code>time.monotonic()</code> 实测；页面每 0.7s 轮询 <code>/api/state</code> 增量更新。</li>
+          </ul>
+        </div>
+      </div>
+    </section>
+
+    <footer class="page-footer">
+      <span>sidecar-timing-drill · Flask + stdlib subprocess · Docker Compose 交付</span>
+      <span id="pollInfo"></span>
+    </footer>
+  </main>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>
